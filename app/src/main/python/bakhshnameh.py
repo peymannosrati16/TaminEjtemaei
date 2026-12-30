@@ -93,6 +93,44 @@ def fetch_links(url, insecure):
             time.sleep(DELAY * 2)
     raise last
 
+MONTHS = "فروردین اردیبهشت خرداد تیر مرداد شهریور مهر آبان آذر دی بهمن اسفند".split()
+
+def upload_date(html):
+    """تاریخ بارگذاری را از صفحه اطلاعات فایل می‌خواند (مثل ۱۳۹۴/۰۵/۱۸)."""
+    t = re.sub(r"<[^>]+>|&nbsp;", " ", html)
+    t = norm(re.sub(r"[\u064b-\u065f]", "", t)).replace("امرداد", "مرداد")
+    m = re.search(r"تاریخ بارگذاری\s*:?\s*(\d{1,2}) (%s) (1[34]\d\d)" % "|".join(MONTHS), t)
+    return "%s/%02d/%02d" % (m.group(3), MONTHS.index(m.group(2)) + 1, int(m.group(1))) if m else ""
+
+def add_dates(insecure):
+    ctx = ssl._create_unverified_context() if insecure else None
+    with lock:
+        todo = [(k, v["url"]) for k, v in state["items"].items() if "date" not in v and "/filepool/" in v["url"]]
+    todo.sort(key=lambda x: -doc_num(x[0]))  # تازه‌ترین فایل‌ها اول
+    fails = 0
+    for n, (k, url) in enumerate(todo, 1):
+        state["step"] = "خواندن تاریخ سندها %d از %d" % (n, len(todo))
+        try:
+            with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0 BakhshnamehYar/1.2"}), timeout=30, context=ctx) as r:
+                date = upload_date(r.read(600_000).decode("utf-8", "replace"))
+            fails = 0
+        except Exception:
+            fails += 1
+            if fails >= 5:
+                return "خواندن تاریخ‌ها قطع شد؛ دوباره به‌روزرسانی کنید"
+            continue
+        with lock:
+            it = state["items"][k]
+            it["date"] = date
+            it["year"] = date[:4] or it["year"]
+            if n % 20 == 0 or n == len(todo):
+                save()
+        time.sleep(DELAY * 0.3)
+    return ""
+
+def doc_num(k):
+    return int(k[1:]) if re.fullmatch(r"f\d+", k) else 0
+
 def is_doc(url):
     p = unquote(urlsplit(url).path).lower()
     return "/filepool/" in p or p.endswith((".pdf", ".doc", ".docx", ".zip", ".rar", ".xls", ".xlsx"))
@@ -199,9 +237,15 @@ def refresh(insecure=False):
                 state["items"][k] = dict(v, year=year_of(v["title"]), topics=topics_of(v["title"]),
                                          new=old.get("new", not first and not old),
                                          fav=old.get("fav", False), seen=old.get("seen", now))
+                if "date" in old:
+                    state["items"][k]["date"] = old["date"]
+                    state["items"][k]["year"] = old["date"][:4] or state["items"][k]["year"]
             if found:
                 state["updated"] = now
                 save()
+        msg = add_dates(insecure)
+        if msg:
+            errors.append(msg)
     except Exception as e:
         errors.append(str(e))
     finally:
@@ -231,18 +275,19 @@ button,select,input{font:inherit;color:inherit;background:var(--card);border:1px
 const $=i=>document.getElementById(i),T="__TOKEN__";let D={items:{}},last="";
 const nm=s=>s.replace(/ي/g,"ی").replace(/ك/g,"ک").replace(/\u200c/g," ").replace(/[۰-۹]/g,d=>"۰۱۲۳۴۵۶۷۸۹".indexOf(d));
 function el(tag,text,cls){const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e}
-function opts(id,all,vals){const s=$(id),v=s.value;s.replaceChildren(new Option(all,""),...vals.map(x=>new Option(x,x)));s.value=vals.includes(v)?v:""}
+function opts(id,all,vals){const s=$(id),v=s.value,extra=id=="y"?[new Option("از ۱۴۰۴ تا امروز","recent")]:[];s.replaceChildren(new Option(all,""),...extra,...vals.map(x=>new Option(x,x)));s.value=vals.includes(v)||(v=="recent"&&id=="y")?v:""}
+const key=i=>i.date||(i.year?i.year+"/00/00":""),num=k=>+k.slice(1)||0;
 function draw(){const all=Object.entries(D.items),q=nm($("s").value),c=$("c").value,t=$("t").value,y=$("y").value,f=$("f").value;
- const r=all.filter(([k,i])=>(!q||nm(i.title).includes(q))&&(!c||i.cats.includes(c))&&(!t||i.topics.includes(t))&&(!y||i.year==y)&&(!f||i[f]))
-  .sort((a,b)=>b[1].new-a[1].new||b[1].year.localeCompare(a[1].year));
+ const r=all.filter(([k,i])=>(!q||nm(i.title).includes(q))&&(!c||i.cats.includes(c))&&(!t||i.topics.includes(t))&&(!y||(y=="recent"?i.year>="1404":i.year==y))&&(!f||i[f]))
+  .sort((a,b)=>key(b[1]).localeCompare(key(a[1]))||num(b[0])-num(a[0]));
  $("n").textContent=all.length?r.length+" مورد":"هنوز چیزی دریافت نشده. دکمه به‌روزرسانی را بزنید.";
  $("list").replaceChildren(...r.map(([k,i])=>{const card=el("section","","card"),d=el("div"),a=el("a",i.title),b=el("button",i.fav?"★":"☆");
-  a.href=i.url;a.target="_blank";a.rel="noopener";if(i.new)d.append(el("span","جدید","new"));d.append(a,el("small",[...i.cats,...i.topics,i.year].filter(Boolean).join(" · ")));
+  a.href=i.url;a.target="_blank";a.rel="noopener";if(i.new)d.append(el("span","جدید","new"));d.append(a,el("small",[i.date?"تاریخ انتشار در سایت: "+i.date:i.year,...i.cats,...i.topics].filter(Boolean).join(" · ")));
   b.onclick=()=>post("/fav",{k});card.append(d,b);return card}))}
 async function get(){D=await(await fetch("/data?t="+T)).json();
  $("go").disabled=D.busy;$("st").textContent=D.busy?"در حال دریافت: "+D.step:(D.updated?"آخرین به‌روزرسانی: "+D.updated:"");
  $("es").textContent=D.errors.length?"⚠️ "+D.errors.length+" هشدار (برای دیدن بزنید)":"";$("err").textContent=D.errors.join("\n");
- const sig=D.updated+JSON.stringify(Object.values(D.items).map(i=>[i.new,i.fav]));
+ const sig=D.updated+JSON.stringify(Object.values(D.items).map(i=>[i.new,i.fav,i.date]));
  if(sig!==last){last=sig;const v=Object.values(D.items),u=a=>[...new Set(a)].filter(Boolean).sort();
   opts("c","همه دسته‌ها",u(v.flatMap(i=>i.cats)));opts("t","همه موضوع‌ها",u(v.flatMap(i=>i.topics)));opts("y","همه سال‌ها",u(v.map(i=>i.year)).reverse());draw()}
  if(D.busy)setTimeout(get,1500)}
